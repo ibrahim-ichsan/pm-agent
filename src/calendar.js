@@ -57,7 +57,7 @@ function normalise(e, calendarId) {
   const allDay = !!e.start?.date;
   const s = allDay ? { date: e.start.date, time: null } : parts(new Date(e.start.dateTime));
   const en = allDay ? { date: e.end?.date, time: null } : parts(new Date(e.end.dateTime));
-  return { id: e.id, calendarId, title: e.summary || '(no title)', allDay, date: s.date, start: s.time, endDate: en.date, end: en.time };
+  return { id: e.id, calendarId, title: e.summary || '(no title)', allDay, date: s.date, start: s.time, endDate: en.date, end: en.time, location: e.location || '', status: e.status || 'confirmed', declined: (e.attendees || []).some((a) => a.self && a.responseStatus === 'declined') };
 }
 function toGoogle(ev) {
   const body = {};

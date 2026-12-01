@@ -32,7 +32,7 @@ const store = notionStore(notionClient(cfg.notionToken, within(20000)), cfg.noti
 const cal = calendarClient(cfg.google.serviceAccount, within(20000));
 const day = () => parts(new Date()).date;
 // The fast provider answers first; Gemini is the fallback and the one that reads PDFs.
-const llm = llmChain([openaiClient(cfg.llm, within(20000), day), geminiClient(cfg.gemini, within(20000), day)]);
+const llm = llmChain([openaiClient(cfg.llm, within(20000), day), geminiClient({ ...cfg.gemini, cap: cfg.modelCap }, within(20000), day)]);
 const tg = telegramClient(cfg.telegramToken, within(45000));
 const agent = createAgent({ cfg, store, cal, llm, tg });
 const scheduler = createScheduler({ cfg, store, agent });

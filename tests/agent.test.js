@@ -157,9 +157,10 @@ test('Several "X -> rejected" lines: no model call, no Task, one confirmation up
   await agent.handleUpdate(msg('JPMorgan Chase — Business Process Management Senior Associate —> rejected\nBoston Consulting Group — Associate/Senior Associate, Full-Time —> rejected\nKerry — Kerry Graduate Programme 2027 - Supply Chain —> rejected'));
   assert.equal(store.tasks.length, 0);
   assert.match(tg.last().text, /Change these 3 applications/);
-  await agent.handleUpdate(tap(dataOf(tg.last(), /Confirm all 3/)));
+  // v0.4 AG-04/F17: the button says what it does.
+  await agent.handleUpdate(tap(dataOf(tg.last(), /Yes — update all 3/)));
   assert.deepEqual(store.apps.map((a) => a.stage), ['Rejected', 'Rejected', 'Applied', 'Rejected']);
-  assert.match(tg.last().text, /Updated 3 of 3/);
+  assert.match(tg.last().text, /^Done:/);
 });
 
 test('D1 create: the reply lists every field written', async () => {
@@ -180,8 +181,10 @@ test('D3 stage change needs Confirm and sets a follow-up', async () => {
   const { store, tg, agent } = setup({ store: { apps: [{ kind: 'app', id: 'a1', title: 'AIB — Risk Graduate Analyst', company: 'AIB', role: 'Risk Graduate Analyst grad', stage: 'Applied', remindersSent: [] }] } });
   await agent.handleUpdate(msg('AIB grad risk: online test done'));
   assert.equal(store.apps[0].stage, 'Applied');
-  assert.match(tg.last().text, /from Applied to Online test/);
-  await agent.handleUpdate(tap(dataOf(tg.last(), /^Confirm$/)));
+  // v0.4 AG-04: the preview lists every field, the Yes names the stage.
+  assert.match(tg.last().text, /Stage: Applied → <b>Online test<\/b>/);
+  assert.match(tg.last().text, /Next follow-up: none → Mon 23 Nov 2026/);
+  await agent.handleUpdate(tap(dataOf(tg.last(), /^Yes — Online test$/)));
   assert.equal(store.apps[0].stage, 'Online test');
   assert.equal(store.apps[0].followUp, '2026-11-23');
 });
@@ -275,7 +278,8 @@ test('Gemini client: a model that times out or is overloaded falls through to th
     if (m === 'gemini-3.1-flash-lite') return { ok: false, status: 503, statusText: 'Unavailable', json: async () => ({ error: { message: 'overloaded' } }) };
     return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: '{"intent":"task"}' }] } }] }) };
   };
-  const llm = geminiClient({ key: 'k' }, fetchFake, () => '2026-11-16', {});
+  // v0.4 section 8 allows one Gemini attempt per request by default; tries: 3 keeps the fall-through behaviour testable.
+  const llm = geminiClient({ key: 'k', tries: 3 }, fetchFake, () => '2026-11-16', {});
   assert.deepEqual(await llm.generate([{ text: 'x' }], { json: true }), { intent: 'task' });
   assert.deepEqual(calls, ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash']);
   assert.equal(llm.model(), 'gemini-3.8-flash');

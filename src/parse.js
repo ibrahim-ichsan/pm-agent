@@ -7,7 +7,7 @@ import { STAGES } from './notion.js';
 export const AREAS = ['Coursework', 'Side project', 'Part-time', 'Job search', 'Personal'];
 export const PRIORITIES = ['Must', 'Should', 'Stretch'];
 
-const ID_WORDS = /\b(gue|gw|gua|lu|lo|elu|aja|udah|belum|besok|nanti|tolong|bikin|kerjain|ngerjain|yang|nggak|gak|ga|dong|sih|deh|kalo|klo|mau|harus|jam|hari|minggu|bulan|apus|hapus|selesai|beres|kelar)\b/i;
+const ID_WORDS = /\b(gue|gw|gua|lu|lo|elu|aja|udah|belum|besok|nanti|tolong|bikin|kerjain|ngerjain|yang|nggak|gak|ga|dong|sih|deh|kalo|klo|mau|harus|jam|hari|minggu|bulan|apus|hapus|selesai|beres|kelar|nunggu|nungguin|atur|waktu|buat|buatin|bikinin|itu|ini|setelah|sama|pindahin|lagi|kapan|berangkat)\b/i;
 export function detectLang(text) { return ID_WORDS.test(text) ? 'id' : 'en'; }
 
 export function parseCommand(text) {
@@ -121,4 +121,10 @@ export function resolveApp(target, apps) {
   if (!scored.length) return { none: true };
   if (scored.length === 1 || (scored[0].s >= 0.8 && scored[0].s - scored[1].s >= 0.15)) return { app: scored[0].a };
   return { choices: scored.slice(0, 5).map((x) => x.a) };
+}
+
+// A question is answered, never filed. Ends with "?" or opens like one, in English or Indonesian.
+export function isQuestion(text) {
+  const t = String(text || '').trim();
+  return /\?\s*$/.test(t) || /^(what|why|how|is|are|does|do|did|can|could|should|would|which|who|whom|when|where|apa|apakah|kenapa|mengapa|gimana|bagaimana|kok|emang|beneran|bener\s+(?:gak|nggak|ga)|berapa)\b/i.test(t);
 }

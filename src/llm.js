@@ -19,11 +19,14 @@ export function rankModels(names, preferred) {
   return preferred ? [preferred, ...out.filter((n) => n !== preferred)] : out;
 }
 
-export function geminiClient({ key, model, dailyLimit }, fetchImpl = fetch, today = () => new Date().toISOString().slice(0, 10), log = console) {
+// cap: the owner's daily ceiling on Gemini attempts (PM_MODEL_DAILY_CALL_CAP). Every attempt counts, failures
+// included; at the cap Gemini is not called again that Dublin day. 0 means Gemini is off.
+export function geminiClient({ key, model, dailyLimit, cap = null, tries = 1 }, fetchImpl = fetch, today = () => new Date().toISOString().slice(0, 10), log = console) {
   let models = null; // ranked candidates; the one that last worked sits first
-  const usage = { day: null, calls: 0, quotaErrors: 0, lastError: null };
+  const usage = { day: null, calls: 0, quotaErrors: 0, lastError: null, blockedUntilDay: null };
   const bump = (field) => { const d = today(); if (usage.day !== d) Object.assign(usage, { day: d, calls: 0, quotaErrors: 0, lastError: null }); if (field) usage[field] += 1; };
   const reason = (e) => (e.name === 'TimeoutError' || e.name === 'AbortError' ? 'timeout' : e.message);
+  const capped = () => { bump(); return cap !== null && cap !== undefined && usage.calls >= cap; };
 
   async function candidates() {
     if (models) return models;
@@ -48,7 +51,9 @@ export function geminiClient({ key, model, dailyLimit }, fetchImpl = fetch, toda
   // a rejected key or a bad request stops at once, because another model would not help.
   async function generate(parts, { json = false, system = PERSONA, timeoutMs = TIMEOUT_MS } = {}) {
     if (!key) throw new ServiceError('llm', 401, 'GEMINI_API_KEY is not set');
-    const list = (await candidates()).slice(0, MAX_TRIES);
+    if (capped()) throw new ServiceError('llm', 429, `Gemini daily cap reached (${usage.calls}/${cap}); it resets tomorrow`);
+    if (usage.blockedUntilDay === today()) throw new ServiceError('llm', 429, 'Gemini quota hit earlier today; not calling it again until tomorrow');
+    const list = (await candidates()).slice(0, tries);
     const body = JSON.stringify({
       systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: 'user', parts }],
@@ -57,6 +62,7 @@ export function geminiClient({ key, model, dailyLimit }, fetchImpl = fetch, toda
     const tried = [];
     let last = { status: 0 };
     for (const m of list) {
+      if (capped()) { tried.push('daily cap reached'); last = { status: 429 }; break; }
       bump('calls');
       const t0 = Date.now();
       let res; let data = {};
@@ -84,7 +90,7 @@ export function geminiClient({ key, model, dailyLimit }, fetchImpl = fetch, toda
       log.error?.(`gemini ${m} error ${res.status}: ${detail}`);
       tried.push(`${m}: ${res.status} ${detail}`.slice(0, 160));
       last = { status: res.status };
-      if (res.status === 429) bump('quotaErrors');
+      if (res.status === 429) { bump('quotaErrors'); usage.blockedUntilDay = today(); break; }
       if ([400, 401, 403].includes(res.status)) break;
     }
     usage.lastError = tried.join(' | ');
@@ -92,11 +98,11 @@ export function geminiClient({ key, model, dailyLimit }, fetchImpl = fetch, toda
   }
 
   return {
-    name: 'Gemini', files: true,
+    name: 'Gemini', files: true, cap,
     enabled: !!key,
     generate,
     model: () => (models ? models[0] : model || null),
-    usage() { bump(); return { ...usage, limit: dailyLimit || null }; },
+    usage() { bump(); return { ...usage, limit: dailyLimit || null, cap }; },
   };
 }
 
@@ -137,6 +143,7 @@ export function openaiClient({ key, baseUrl, model, name = 'llm', dailyLimit }, 
   async function generate(parts, { json = false, system = PERSONA, timeoutMs = TIMEOUT_MS } = {}) {
     if (parts.some((p) => p.inline_data)) throw new ServiceError('llm', 415, `${name} cannot read files`);
     const list = (await candidates()).slice(0, MAX_TRIES);
+    let timeouts = 0;
     const messages = [{ role: 'system', content: system }, { role: 'user', content: parts.map((p) => p.text || '').join('\n') }];
     const tried = []; let last = { status: 0 };
     for (const m of list) {
@@ -146,7 +153,7 @@ export function openaiClient({ key, baseUrl, model, name = 'llm', dailyLimit }, 
       try {
         res = await fetchImpl(`${base}/chat/completions`, { method: 'POST', headers, body: JSON.stringify({ model: m, messages, temperature: json ? 0.1 : 0.6, ...(json ? { response_format: { type: 'json_object' } } : {}) }), signal: AbortSignal.timeout(timeoutMs) });
         data = await res.json().catch(() => ({}));
-      } catch (e) { log.error?.(`${name} ${m} failed after ${Date.now() - t0}ms: ${reason(e)}`); tried.push(`${m}: ${reason(e)}`); last = { status: 0 }; continue; }
+      } catch (e) { log.error?.(`${name} ${m} failed after ${Date.now() - t0}ms: ${reason(e)}`); tried.push(`${m}: ${reason(e)}`); last = { status: 0 }; if (++timeouts >= 1) break; continue; }
       log.log?.(`${name} ${m} ${res.status} ${Date.now() - t0}ms`);
       if (res.ok) {
         const text = String(data.choices?.[0]?.message?.content || '');
@@ -184,10 +191,13 @@ export function llmChain(clients) {
       const all = on.map((c) => c.usage());
       const sum = (k) => all.reduce((t, u) => t + (u[k] || 0), 0);
       // Quota only counts as a problem when every provider has hit it.
-      return { calls: sum('calls'), quotaErrors: all.length && all.every((u) => u.quotaErrors > 0) ? sum('quotaErrors') : 0, limit: null, lastError: all.map((u) => u.lastError).filter(Boolean).join(' | ') || null };
+      const g = on.find((c) => c.name === 'Gemini');
+      return { calls: sum('calls'), quotaErrors: all.length && all.every((u) => u.quotaErrors > 0) ? sum('quotaErrors') : 0, limit: null, lastError: all.map((u) => u.lastError).filter(Boolean).join(' | ') || null,
+        byProvider: on.map((c, i) => ({ name: c.name, calls: all[i].calls, quotaErrors: all[i].quotaErrors, cap: all[i].cap ?? null })), geminiCap: g ? g.usage().cap ?? null : null, geminiCalls: g ? g.usage().calls : 0 };
     },
     async generate(parts, opt) {
       const hasFile = parts.some((p) => p.inline_data);
+      if (opt?.imageOnly && !on.some((c) => c.files)) throw new ServiceError('llm', 415, 'Reading an image needs GEMINI_API_KEY.');
       const able = on.filter((c) => !hasFile || c.files);
       if (!able.length) throw new ServiceError('llm', 415, hasFile ? 'No provider that reads PDFs is set up. Send a Word file or paste the text, or set GEMINI_API_KEY.' : 'No language model is set up.');
       const errs = []; let last;
@@ -203,6 +213,12 @@ export function llmChain(clients) {
 // Usage line: a warning only after a quota error or close to a set limit, otherwise a plain note.
 export function usageNote(u, lang = 'en') {
   const id = lang === 'id';
+  const per = (u.byProvider || []).map((p) => `${p.name} ${p.calls}${p.cap !== null && p.cap !== undefined ? `/${p.cap}` : ''}${p.quotaErrors ? ' ⚠️' : ''}`).join(' · ');
+  const capLine = u.geminiCap ? (u.geminiCalls >= u.geminiCap ? (id ? `\n⚠️ Gemini udah kena batas harian ${u.geminiCap}. Baca PDF/gambar sama fallback mati sampai besok; capture biasa tetep jalan.` : `\n⚠️ Gemini reached its daily cap of ${u.geminiCap}. PDF/image reading and fallback are off until tomorrow; normal capture still works.`) : u.geminiCalls >= 0.8 * u.geminiCap ? (id ? `\n⚠️ Gemini ${u.geminiCalls}/${u.geminiCap}, udah 80% batas harian.` : `\n⚠️ Gemini ${u.geminiCalls}/${u.geminiCap}, 80% of the daily cap.`) : '') : '';
+  const tail = (per ? `\n${per}` : '') + capLine;
+  return usageNoteBase(u, id) + tail;
+}
+function usageNoteBase(u, id) {
   if (u.quotaErrors > 0) return id ? `⚠️ Kuota model kena limit hari ini (${u.calls} panggilan). Reset besok, atau pakai key lain.` : `⚠️ The model hit its quota today (${u.calls} calls). It resets tomorrow, or use another key.`;
   if (u.limit && u.calls >= 0.8 * u.limit) return id ? `⚠️ Pemakaian model ${u.calls}/${u.limit} hari ini, udah mepet limit.` : `⚠️ Model usage ${u.calls}/${u.limit} today, close to the limit.`;
   if (u.limit) return id ? `Pemakaian model: ${u.calls}/${u.limit} hari ini. Aman.` : `Model usage: ${u.calls}/${u.limit} today. Fine.`;

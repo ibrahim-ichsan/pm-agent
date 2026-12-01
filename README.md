@@ -5,7 +5,7 @@ Notion is the only place data lives; the bot keeps nothing of its own beyond set
 
 - Write a line ("submit group report friday", "applied AIB grad risk, deadline 30 nov") and it is filed in Notion.
 - A digest every morning at 07:00 Dublin time, reminders 3 days, 1 day and 0 days before a deadline at 09:00, a midweek check on Wednesday 13:00 and a weekly review on Sunday 18:00.
-- Changes and deletions always ask for a tap on Yes first.
+- Changes to anything that already exists, and deletions, ask for a tap on a Yes button that names the change. A typed "yes" never counts. Two exceptions by the owner's choice: a Done tapped from a task list, and `/net` updating its event row with a follow-up for tomorrow.
 - Only the owner's Telegram account gets an answer.
 
 ## How it is built
@@ -20,6 +20,12 @@ Node 20+, no framework. `src/agent.js` holds the conversation logic; Notion, Goo
 | `src/scheduler.js` | Runs once a minute; each job runs once per day |
 | `src/dates.js` | Dublin time and reading dates out of text |
 | `src/parse.js` | Turns the model's reading into an intent |
+| `src/ops.js` | Write proposals: saved in Agent State, 10-minute expiry, revision check, re-read before writing, receipts |
+| `src/relations.js` | Task matching, Blocked by / Related / Waiting on, loop check |
+| `src/planner.js`, `src/dayplan.js` | Daily plan: checklist, time blocks, progress notes, recap |
+| `src/intake.js` | Pasted reports and screenshots: every line reviewed before saving |
+| `src/travel.js` | Departure time and alerts |
+| `src/handoff.js` | Handoff prompts for Claude or ChatGPT, next-step suggestions |
 | `src/notion.js`, `src/calendar.js`, `src/llm.js`, `src/telegram.js` | Service clients |
 
 Dates are read by rules, not by the model, so "friday" always means the next Friday (today included) and "31 feb" is never filed as a date.
@@ -30,7 +36,7 @@ Dates are read by rules, not by the model, so "friday" always means the next Fri
 npm test
 ```
 
-One test per row of the permutation tables A to D in the PRD.
+`tests/agent.test.js` covers tables A to D of the PRD; `tests/v04.test.js` covers tables F to K of PRD v0.4.
 
 ## Set-up
 
@@ -60,6 +66,18 @@ Set `NOTION_NETWORKING_DS` to the Networking database to switch this on.
 - `/app <company>` shows one application with its checks (no prep task, deadline while still on the wishlist, Tier 1 gone quiet, referral without a follow-up, a contact at the company).
 - The Sunday review ends with what matters next.
 
+## v0.4: confirmations, plans, reports, travel
+
+Notion changes needed (done on the live workspace): on Tasks, `Blocked by` and `Related tasks` (relation to Tasks), `Waiting on` and `PM operation ID` (text); on Agent State, `PM expires at` (date). Without the Tasks fields, link commands say which fields are missing and everything else keeps working.
+
+- **Confirmations.** One pending write at a time, saved in Agent State, so a restart does not lose it and never runs it. The preview shows every field before and after. A question while one is pending is answered and the same preview is shown again. If the record changed since the preview, nothing is written and a fresh preview comes back. A create whose answer is lost is checked by its `PM operation ID`, so `/retry` never makes a second copy.
+- **Links between tasks.** "A itu prerequisite buat B", "next step setelah A: B", "B -> nunggu Alex", "clear waiting B". A blocked task keeps its rank in priorities with the blocker named, and gets no time block.
+- **Daily plan** (`PM_DAILY_PLANNING_ENABLED`). "plan today", then a checklist, optional time blocks in hours you give, progress with "done 2, 4" or "task 3 🙂", "move unfinished to tomorrow", "recap". Due dates and Notion status change only with a Yes; 🙂 and 😡 are daily notes only.
+- **Reports and screenshots** (`PM_SCREENSHOT_INTAKE_ENABLED` for images). Paste a report or send a picture of your list: each line is shown as new task, update, schedule line or skip. Dates written without a year are asked. Up to 20 lines per batch.
+- **Leaving on time** (`PM_DEPARTURE_REMINDERS_ENABLED`). "when should I leave for <event>": you give the trip minutes and where you start; the bot works out the time, asks Yes, and sends "leave now" once. If the event moves, changes place or is cancelled, the old alert stops.
+- **Handoff prompts.** "bikinin prompt buat claude <task>" gives a copyable prompt; nothing is sent anywhere. "next steps <task>" suggests up to three; none is created until tapped.
+- **Model budget.** `PM_MODEL_DAILY_CALL_CAP` (default 40) caps Gemini calls per day; Groq is not capped.
+
 ## Privacy
 
-Message text, and any project brief you send, go to the language model provider you configured (Groq and/or Google Gemini) to be understood. Notion and calendar content is read for each reply and not stored by the bot.
+Message text, and any project brief you send, go to the language model provider you configured (Groq and/or Google Gemini) to be understood. Notion and calendar content is read for each reply and not stored by the bot. Screenshots go to Gemini only to be read into lines; owner context (`OWNER_BIO` and the rest) is never sent with them. Pending confirmations, daily plans and departure alerts are kept in the Agent State database.

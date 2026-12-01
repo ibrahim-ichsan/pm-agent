@@ -25,6 +25,12 @@ export function createScheduler({ cfg, store, agent, clock = () => new Date(), l
     if (due(now, t.digest)) await once('lastDigest', now.date, () => agent.sendDigest());
     if (weekdayOf(now.date) === 3 && due(now, t.midweek)) await once('lastMidweek', now.date, () => agent.sendReview('midweek'));
     if (weekdayOf(now.date) === 0 && due(now, t.weekly)) await once('lastWeekly', now.date, () => agent.sendReview('weekly'));
+    // Departure alerts (v0.4 AG-03): every minute; the alert module decides what is due and re-checks the event.
+    if (agent.travelTick && !running.has('travel')) {
+      running.add('travel');
+      try { await agent.travelTick(); } catch (e) { log.error?.('departure alerts failed', e); }
+      finally { running.delete('travel'); }
+    }
     // Reminders: checked every 15 minutes; dueReminders decides slot and quiet hours.
     const m = Number(now.time.slice(3));
     if ((m % 15 === 0 || !checkedOnce) && !running.has('reminders')) {

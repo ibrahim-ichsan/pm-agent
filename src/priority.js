@@ -72,6 +72,8 @@ export function rank(d, { scope = 'all', horizon = 0 } = {}) {
     if (t.area === 'Coursework' && s) { s += 15; why.push('Coursework'); }
     if (t.area === 'Job search' && s) s += 10;
     if (!t.due && t.priority !== 'Must') s = 0;
+    // v0.4 AG-09: a blocked task keeps its score; the reason names what holds it.
+    if (t.blockedLabel) why.push(`blocked: ${t.blockedLabel}`);
     push('task', t.title, s, why, { id: t.id });
   }
   for (const a of d.apps || []) {

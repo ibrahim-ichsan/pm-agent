@@ -47,6 +47,14 @@ export function loadConfig(e = env) {
       quietFrom: '22:00',
       quietTo: '07:00',
     },
+    // v0.4 feature flags. Off until the owner switches them on after the live checks.
+    flags: {
+      planning: /^(1|true|yes|on)$/i.test(e.PM_DAILY_PLANNING_ENABLED || ''),
+      screenshots: /^(1|true|yes|on)$/i.test(e.PM_SCREENSHOT_INTAKE_ENABLED || ''),
+      departures: /^(1|true|yes|on)$/i.test(e.PM_DEPARTURE_REMINDERS_ENABLED || ''),
+    },
+    // Daily ceiling on Gemini attempts only (owner decision 1 Dec 2026). Groq keeps its own provider limits.
+    modelCap: /^\d+$/.test(e.PM_MODEL_DAILY_CALL_CAP || '') ? Number(e.PM_MODEL_DAILY_CALL_CAP) : 40,
     leadDays: [3, 1, 0],
     followUpIdleDays: 14,
   };

@@ -38,6 +38,8 @@ export function notionClient(token, fetchImpl = fetch) {
     queryAll,
     create: (dataSource, properties) => call('POST', '/pages', { parent: { type: 'data_source_id', data_source_id: dataSource }, properties }),
     update: (pageId, properties) => call('PATCH', `/pages/${pageId}`, { properties }),
+    get: (pageId) => call('GET', `/pages/${pageId}`),
+    dataSource: (id) => call('GET', `/data_sources/${id}`),
     trash: (pageId) => call('PATCH', `/pages/${pageId}`, { in_trash: true }),
     restore: (pageId) => call('PATCH', `/pages/${pageId}`, { in_trash: false }),
   };
@@ -57,6 +59,7 @@ export function read(prop) {
     case 'number': return prop.number ?? null;
     case 'created_time': return prop.created_time;
     case 'date': return prop.date ? { start: prop.date.start, end: prop.date.end } : null;
+    case 'relation': return (prop.relation || []).map((r) => r.id);
     default: return null;
   }
 }
@@ -79,6 +82,9 @@ export const w = {
   multi: (list) => ({ multi_select: (list || []).map((name) => ({ name })) }),
   url: (s) => ({ url: s || null }),
   number: (n) => ({ number: n ?? null }),
+  // Long text over several 2,000-character segments (Notion allows 100), for bot bookkeeping in State.
+  long: (s) => ({ rich_text: String(s || '').match(/[\s\S]{1,2000}/g)?.slice(0, 100).map((c) => ({ text: { content: c } })) || [] }),
+  rel: (ids) => ({ relation: (ids || []).map((id) => ({ id })) }),
   date: (date, time) => ({ date: date ? (time ? { start: `${date}T${time}:00`, time_zone: 'Europe/Dublin' } : { start: date }) : null }),
 };
 
@@ -94,6 +100,8 @@ export function toTask(page) {
     area: read(p.Area), priority: read(p.Priority), due: due.date, time: due.time,
     details: read(p.Details) || '', brief: read(p.Brief) || '', plan: read(p.Plan) || '',
     calendarEvents: read(p['Calendar events']) || '', remindersSent: sent(read(p['Reminders sent'])),
+    blockedBy: read(p['Blocked by']) || [], related: read(p['Related tasks']) || [], waitingOn: read(p['Waiting on']) || '', opId: read(p['PM operation ID']) || '',
+    edited: page.last_edited_time || null,
   };
 }
 export function taskProps(t) {
@@ -105,6 +113,10 @@ export function taskProps(t) {
   if ('due' in t) out.Due = w.date(t.due, t.time);
   for (const [k, n] of [['details', 'Details'], ['brief', 'Brief'], ['plan', 'Plan'], ['calendarEvents', 'Calendar events']]) if (k in t) out[n] = w.text(t[k]);
   if ('remindersSent' in t) out['Reminders sent'] = w.text(t.remindersSent.slice(-20).join(' '));
+  if ('blockedBy' in t) out['Blocked by'] = w.rel(t.blockedBy);
+  if ('related' in t) out['Related tasks'] = w.rel(t.related);
+  if ('waitingOn' in t) out['Waiting on'] = w.text(t.waitingOn);
+  if ('opId' in t) out['PM operation ID'] = w.text(t.opId);
   return out;
 }
 
@@ -181,12 +193,17 @@ export const CLOSED_STAGES = ['Offer', 'Rejected', 'Withdrawn'];
 
 // The store the agent talks to. Every method maps to one or two Notion calls.
 export function notionStore(client, ds) {
-  const state = new Map(); // key -> { id, value }
+  const state = new Map(); // key -> { id, value, expires }
   let stateLoaded = false;
   async function loadState() {
     if (stateLoaded) return;
-    for (const page of await client.queryAll(ds.state)) state.set(read(page.properties.Key), { id: page.id, value: read(page.properties.Value) });
+    for (const page of await client.queryAll(ds.state)) state.set(read(page.properties.Key), { id: page.id, value: read(page.properties.Value), expires: read(page.properties['PM expires at'])?.start || null });
     stateLoaded = true;
+  }
+  // A page that is in the trash, or gone, reads as null.
+  async function getPage(id) {
+    try { const p = await client.get(id); return p.in_trash || p.archived ? null : p; }
+    catch (e) { if (e.status === 404) return null; throw e; }
   }
   return {
     async openTasks() {
@@ -204,6 +221,7 @@ export function notionStore(client, ds) {
     async allApps() { return (await client.queryAll(ds.applications)).map(toApp); },
     async roadmap() { return ds.roadmap ? (await client.queryAll(ds.roadmap)).map(toRoadmap) : []; },
     async createTask(t) { return toTask(await client.create(ds.tasks, taskProps({ status: 'Not started', ...t }))); },
+    async allTasks() { return (await client.queryAll(ds.tasks)).map(toTask); },
     async createApp(a) { return toApp(await client.create(ds.applications, appProps({ stage: 'Applied', ...a }))); },
     async updateTask(id, patch) { return toTask(await client.update(id, taskProps(patch))); },
     async updateApp(id, patch) { return toApp(await client.update(id, appProps(patch))); },
@@ -225,17 +243,31 @@ export function notionStore(client, ds) {
     async createNet(x) { return toNet(await client.create(ds.networking, netProps({ status: 'Attended', ...x }))); },
     async updateNet(id, patch) { return toNet(await client.update(id, netProps(patch))); },
     async trash(id) { await client.trash(id); },
+    async getTask(id) { const p = await getPage(id); return p ? toTask(p) : null; },
+    async getApp(id) { const p = await getPage(id); return p ? toApp(p) : null; },
+    // Recovery after a timed-out create: the page that carries this operation marker, if Notion saved it.
+    async findTaskByOp(opId) {
+      const pages = await client.queryAll(ds.tasks, { filter: { property: 'PM operation ID', rich_text: { equals: opId } } });
+      return pages.length ? toTask(pages[0]) : null;
+    },
+    // Property names a data source has, for the schema check at start-up.
+    async schema(which) { const d = await client.dataSource(ds[which]); return Object.keys(d.properties || {}); },
     async getState(key) { await loadState(); return state.get(key)?.value ?? null; },
-    async setState(key, value) {
+    async setState(key, value, { expires } = {}) {
       await loadState();
       const cur = state.get(key);
-      if (cur) await client.update(cur.id, { Value: w.text(value) });
+      const props = { Value: w.long(value) };
+      if (expires !== undefined) props['PM expires at'] = w.date(expires ? String(expires).slice(0, 10) : null);
+      if (cur) await client.update(cur.id, props);
       else {
-        const page = await client.create(ds.state, { Key: w.title(key), Value: w.text(value) });
-        state.set(key, { id: page.id, value });
+        const page = await client.create(ds.state, { Key: w.title(key), ...props });
+        state.set(key, { id: page.id, value, expires: expires || null });
         return;
       }
-      cur.value = value;
+      cur.value = value; if (expires !== undefined) cur.expires = expires || null;
     },
+    async deleteState(key) { await loadState(); const cur = state.get(key); if (!cur) return; await client.trash(cur.id); state.delete(key); },
+    async stateKeys(prefix) { await loadState(); return [...state.keys()].filter((k) => k.startsWith(prefix)); },
+    async stateExpiry(key) { await loadState(); return state.get(key)?.expires || null; },
   };
 }
