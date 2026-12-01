@@ -772,3 +772,51 @@ test('G1c "Update: add this as a note" appends to Details after Yes; title, stat
   assert.match(store.tasks[0].details, /^v1 done\nTue 1 Dec 2026: lanjut drafting test plan bagian negative case$/);
   assert.equal(store.tasks[0].status, 'Not started'); assert.equal(store.tasks[0].due, '2026-12-05');
 });
+
+// ---------- live findings, 1 Dec 2026
+test('L1 the same report pasted again as a new message: warned with the earlier result; "show anyway" gives a fresh preview', async () => {
+  const { store, tg, agent } = setup();
+  const text = 'Today\n- Alpha one ✅\n- Beta two\n- Gamma three';
+  await agent.handleUpdate(msg(text, { message_id: 501 }));
+  await agent.handleUpdate(tap(dataOf(tg.last(), /^(Yes — apply|Ya — terapin)/)));
+  const created = store.tasks.length;
+  await agent.handleUpdate(msg(text, { message_id: 502 }));
+  assert.match(tg.last().text, /already imported \(\d+ change\(s\) on Tue 1 Dec 2026\)|udah pernah di-import/);
+  assert.equal(store.tasks.length, created);
+  await agent.handleUpdate(tap(dataOf(tg.last(), /Show it again anyway|Tetep tampilin/)));
+  assert.match(tg.last().text, /Review before saving|Cek dulu/);
+});
+test('L2 screenshot readings in other shapes still give lines; a marker inside the text counts', async () => {
+  const { linesFromImage, shapeOf } = await import('../src/intake.js');
+  assert.deepEqual(linesFromImage(['TEST Buy cables', 'TEST Call bank 😡']).lines.map((l) => [l.text, l.marker]), [['TEST Buy cables', null], ['TEST Call bank', 'delayed']]);
+  assert.equal(linesFromImage({ items: [{ text: 'A' }, { task: 'B' }] }).lines.length, 2);
+  assert.equal(linesFromImage([{ lines: [{ text: 'A' }] }]).lines.length, 1);
+  assert.equal(linesFromImage('{"lines":[{"text":"A"}]}').lines.length, 1);
+  assert.equal(linesFromImage({ text: 'A\nB' }).lines.length, 2);
+  assert.equal(shapeOf({ foo: [] }), 'keys: foo');
+});
+test('L3 nothing usable from an image: the reply says what came back, without content; nothing saved', async () => {
+  const { store, tg, agent } = setup({ replies: { 'screenshot of the owner': { foo: 'bar' } } });
+  await agent.handleUpdate(msg('', { photo: [{ file_id: 'p1', file_size: 1000 }], caption: 'extract tasks' }));
+  assert.match(tg.last().text, /model returned keys: foo/);
+  assert.equal(store.calls.length, 0);
+});
+test('L4 a bare "Today" heading is today; a matched line with no marker says no change; placeholders are visible', async () => {
+  const { tg, agent } = setup({ store: { tasks: [task('w', 'TEST Write report')] } });
+  await agent.handleUpdate(msg('Done 30/11 W5\n- TEST Review DDL ✅\nToday\n- TEST Write report 🙂\n- TEST Write report'));
+  const m = tg.last().text;
+  assert.match(m, /🙂 In progress Tue 1 Dec 2026/);
+  assert.match(m, /Reply "&lt;heading&gt; = &lt;date&gt;"/);
+  const { tg: tg2, agent: agent2 } = setup({ store: { tasks: [task('w', 'TEST Write report')] } });
+  await agent2.handleUpdate(msg('Today\n- TEST Write report\n- TEST New thing\n- TEST Other'));
+  assert.match(tg2.last().text, /Already a task: TEST Write report \(no change\)/);
+});
+test('L5 the screenshot call sends a response schema to Gemini', async () => {
+  const { geminiClient } = await import('../src/llm.js');
+  let sent;
+  const f = async (url, o) => { if (url.includes('/models?')) return { ok: true, json: async () => ({ models: [{ name: 'models/gemini-3-flash', supportedGenerationMethods: ['generateContent'] }] }) }; sent = JSON.parse(o.body); return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: '{"lines":[{"text":"A"}]}' }] } }] }) }; };
+  const { IMAGE_SCHEMA } = await import('../src/intake.js');
+  const out = await geminiClient({ key: 'k' }, f, () => '2026-12-01', {}).generate([{ text: 'x' }], { json: true, schema: IMAGE_SCHEMA });
+  assert.equal(sent.generationConfig.responseSchema.properties.lines.type, 'ARRAY');
+  assert.deepEqual(out, { lines: [{ text: 'A' }] });
+});

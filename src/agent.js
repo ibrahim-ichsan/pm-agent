@@ -189,7 +189,13 @@ export function createAgent({ cfg, store, cal, llm, tg, clock = () => new Date()
           }
           return {};
         },
-        intake: async (p, refs, r) => { if (r.ok.length && p.meta?.source) await rememberSource(store, p.meta.source, T(`${r.ok.length} change(s) on ${pretty(now().date)}`, `${r.ok.length} perubahan tanggal ${pretty(now().date)}`), now().date).catch(() => {}); return {}; },
+        intake: async (p, refs, r) => {
+          if (r.ok.length) {
+            const summary = T(`${r.ok.length} change(s) on ${pretty(now().date)}`, `${r.ok.length} perubahan tanggal ${pretty(now().date)}`);
+            for (const src of [p.meta?.source, p.meta?.fp]) if (src) await rememberSource(store, src, summary, now().date).catch(() => {});
+          }
+          return {};
+        },
       },
     };
   }
@@ -309,7 +315,7 @@ export function createAgent({ cfg, store, cal, llm, tg, clock = () => new Date()
 
   // ---------- relationships (AG-11)
   function relationMenu(a) {
-    if (a.linkOnly) return say(T(`Tell me how "${esc(a.title)}" connects, e.g. "${esc(a.title)} itu prerequisite buat <other task>", or "<other task> blocked by ${esc(a.title)}".`, `Bilang hubungannya, contoh "${esc(a.title)} itu prerequisite buat <task lain>", atau "<task lain> blocked by ${esc(a.title)}".`));
+    if (a.linkOnly) return say(T(`Tell me how "${esc(a.title)}" connects, e.g. "${esc(a.title)} itu prerequisite buat &lt;other task&gt;", or "&lt;other task&gt; blocked by ${esc(a.title)}".`, `Bilang hubungannya, contoh "${esc(a.title)} itu prerequisite buat &lt;task lain&gt;", atau "&lt;task lain&gt; blocked by ${esc(a.title)}".`));
     const it = a.it || { title: a.text };
     const newTitle = it.title || a.text;
     const b = (mode, label) => btn(label, { type: 'rel_pick', mode, id: a.id, title: a.title, it, text: a.text });
@@ -911,6 +917,7 @@ Include filming or recording sessions as milestones. Copy dates as written; neve
       switch (a.type) {
         case 'cancel_plain': return say(T('Okay.', 'Oke.'));
         case 'img_read': return intake.image(a.photo, { source: a.source });
+        case 'intake_again': return intake.again(a.id);
         case 'check_op': return checkOp(a.opId, a.fields);
         case 'create_anyway': { const r = await createWithMarker(a.fields); if (r.uncertain) return say(r.text); lastFailed = null; await sayCreated(r.task); return r.task; }
         case 'reopen': return ops.propose({ kind: 'task', title: T(`reopen ${a.title}`, `buka lagi ${a.title}`), text: T(`Reopen "${esc(a.title)}"?\n• Status: Done → Not started`, `Buka lagi "${esc(a.title)}"?\n• Status: Done → Not started`), yes: T('Yes — reopen', 'Ya — buka lagi'), ops: [{ type: 'task_update', id: a.id, title: a.title, patch: { status: 'Not started' }, before: { status: 'Done' } }] });
@@ -1124,7 +1131,7 @@ Also in plain words:
 • "plan today" · "recap" · "done 2, 4" · "task 3 🙂" · "move unfinished to tomorrow"
 • "Review figures itu prerequisite buat Submit report" · "python project -> nunggu Alex"
 • "bikinin prompt buat claude econometrics" · "next steps test plan"
-• "when should I leave for <event>"
+• "when should I leave for &lt;event&gt;"
 • paste a report or send a screenshot of your task list: I show every line before saving
 
 Every change to something that already exists asks for a Yes tap; typed "yes" never counts.
@@ -1149,7 +1156,7 @@ Bisa juga pake kalimat biasa:
 • "plan hari ini" · "recap" · "done 2, 4" · "task 3 🙂" · "pindahin yang belum kelar ke besok"
 • "Review figures itu prerequisite buat Submit report" · "python project -> nunggu Alex"
 • "bikinin prompt buat claude econometrics" · "next steps test plan"
-• "kapan gw harus berangkat ke <event>"
+• "kapan gw harus berangkat ke &lt;event&gt;"
 • paste laporan atau kirim screenshot task list: semua baris gue tampilin dulu sebelum disimpen
 
 Semua perubahan ke data yang udah ada minta tap Yes; ketik "ya" nggak dihitung.

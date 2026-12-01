@@ -49,7 +49,7 @@ export function geminiClient({ key, model, dailyLimit, cap = null, tries = 1 }, 
 
   // Tries up to three models. A slow, overloaded or missing model moves on to the next one;
   // a rejected key or a bad request stops at once, because another model would not help.
-  async function generate(parts, { json = false, system = PERSONA, timeoutMs = TIMEOUT_MS } = {}) {
+  async function generate(parts, { json = false, system = PERSONA, timeoutMs = TIMEOUT_MS, schema = null } = {}) {
     if (!key) throw new ServiceError('llm', 401, 'GEMINI_API_KEY is not set');
     if (capped()) throw new ServiceError('llm', 429, `Gemini daily cap reached (${usage.calls}/${cap}); it resets tomorrow`);
     if (usage.blockedUntilDay === today()) throw new ServiceError('llm', 429, 'Gemini quota hit earlier today; not calling it again until tomorrow');
@@ -57,7 +57,7 @@ export function geminiClient({ key, model, dailyLimit, cap = null, tries = 1 }, 
     const body = JSON.stringify({
       systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: 'user', parts }],
-      generationConfig: json ? { responseMimeType: 'application/json', temperature: 0.1 } : { temperature: 0.6 },
+      generationConfig: json ? { responseMimeType: 'application/json', temperature: 0.1, ...(schema ? { responseSchema: schema } : {}) } : { temperature: 0.6 },
     });
     const tried = [];
     let last = { status: 0 };
